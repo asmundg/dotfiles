@@ -7,6 +7,21 @@
 Emacs, fonts, and external commands are supplied by the machine
 configuration. This file only configures Emacs.
 
+** Native compilation
+ Homebrew's libgccjit has a versioned SDK path compiled in (the
+ Sequoia bottle wants =MacOSX15.sdk=), and Command Line Tools updates
+ delete old SDKs. Point the driver at the unversioned SDK symlink, and
+ at the CLT linker, because an older Xcode's =ld= cannot read a newer
+ SDK.
+
+ #+begin_src emacs-lisp
+   (when (eq system-type 'darwin)
+     (with-eval-after-load 'comp
+       (dolist (opt '("--sysroot=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+                      "-B/Library/Developer/CommandLineTools/usr/bin/"))
+         (add-to-list 'native-comp-driver-options opt t))))
+ #+end_src
+
 ** Straight
  Straight is a package manager producing consistent configurations via
  git and lockfile: https://github.com/raxod502/straight.el

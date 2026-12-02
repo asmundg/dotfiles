@@ -1,3 +1,9 @@
+(when (eq system-type 'darwin)
+  (with-eval-after-load 'comp
+    (dolist (opt '("--sysroot=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+                   "-B/Library/Developer/CommandLineTools/usr/bin/"))
+      (add-to-list 'native-comp-driver-options opt t))))
+
 ;; Disable internal package manager
 (setq package-enable-at-startup nil)
 
