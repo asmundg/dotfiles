@@ -1020,14 +1020,17 @@ test file projectile associates with it.
       ((error line-start (file-name) ":" line ": " (message) line-end)
        (error line-start "E" (one-or-more " ") "File \"" (file-name)
               "\", line " line line-end)
-       (error line-start "FAILED " (one-or-more (not (any " "))) "::"
-              (id (minimal-match (one-or-more not-newline))) " - " (message)
-              line-end))
+       ;; pytest drops the " - message" tail when the line would pass 80
+       ;; columns, which a deep path or a long test name does.
+       (error line-start "FAILED " (one-or-more (not (any " :"))) "::"
+              (id (minimal-match (one-or-more not-newline)))
+              (optional " - " (message)) line-end))
       ;; A traceback line points at where the exception was raised, which is
       ;; often not the test. pytest lists failures and its summary in the same
-      ;; order, so the node ids from the summary zip onto the locations. Errors
-      ;; belonging to another file are moved to line 1, since flycheck discards
-      ;; them otherwise: a failing assertion in tests/ would leave src/ green.
+      ;; order, so the node ids from the summary zip onto the locations, where
+      ;; the explainer below finds them. Errors belonging to another file are
+      ;; moved to line 1, since flycheck discards them otherwise: a failing
+      ;; assertion in tests/ would leave src/ green.
       :error-filter
       (lambda (errors)
         (let* ((this (buffer-file-name))
@@ -1036,7 +1039,8 @@ test file projectile associates with it.
                (paired (= (length named) (length sites))))
           (when paired
             (cl-loop for site in sites for name in named do
-                     (setf (flycheck-error-message site)
+                     (setf (flycheck-error-id site) (flycheck-error-id name)
+                           (flycheck-error-message site)
                            (format "%s: %s" (flycheck-error-id name)
                                    (flycheck-error-message site)))))
           (dolist (err sites)
@@ -1054,6 +1058,19 @@ test file projectile associates with it.
                     (flycheck-error-line err) 1)))
           (flycheck-sanitize-errors
            (flycheck-fill-empty-line-numbers (if paired sites errors)))))
+      ;; C-c ! e reruns the failed test with the long traceback and its
+      ;; captured output. The id is the node id after the file name, so it is
+      ;; joined to the absolute target instead of pytest's rootdir.
+      ;; ponytail: synchronous, so Emacs waits for the test. Hand it to
+      ;; python-pytest's comint buffer if a slow test makes that hurt.
+      :error-explainer
+      (lambda (err)
+        (when-let* ((id (flycheck-error-id err)))
+          (with-output-to-string
+            (call-process (flycheck-checker-executable 'pytest) nil
+                          standard-output nil "--tb=long" "-q" "--no-header"
+                          "-p" "no:cacheprovider"
+                          (concat (asg/pytest-target) "::" id)))))
       ;; Only on a saved buffer: pytest reads the file from disk. Requiring a
       ;; target also keeps pytest from exiting 5 on a file with no tests, which
       ;; flycheck would report as a broken checker.
