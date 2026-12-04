@@ -1,7 +1,8 @@
 ;;; pytest-checker-test.el --- check the pytest flycheck checker -*- lexical-binding: t -*-
 
 ;; Loads the checker from .emacs.el into a bare Emacs, runs it on a fixture with
-;; two failing tests, and asserts on the errors and their explanations.
+;; two failing tests, and asserts on the errors and their explanations. A second
+;; fixture never finishes, and the check has to time out where it spins.
 ;;
 ;;   uv run --no-project --with pytest -- emacs -Q --batch -l emacs/test/pytest-checker-test.el
 
@@ -20,6 +21,13 @@
                 (concat "(progn " (buffer-substring beg end) ")")))
           t)))
 
+;; A hung check would block this test forever, so it gets a deadline too.
+(defun pytest-checker-test-wait ()
+  (let ((deadline (+ (float-time) 15)))
+    (while (flycheck-running-p)
+      (cl-assert (< (float-time) deadline) nil "check still running after 15s")
+      (accept-process-output nil 0.1))))
+
 (let ((fixture (expand-file-name "calc.py" (make-temp-file "pytest-checker" t))))
   (with-temp-file fixture
     (insert "def halve(x):\n"
@@ -35,7 +43,7 @@
   (setq-local flycheck-checker 'pytest)
   (flycheck-mode 1)
   (flycheck-buffer)
-  (while (flycheck-running-p) (accept-process-output nil 0.1))
+  (pytest-checker-test-wait)
   (let ((seen (mapcar (lambda (err)
                         (list (flycheck-error-line err) (flycheck-error-id err)))
                       flycheck-current-errors)))
@@ -55,5 +63,31 @@
         (cl-assert (string-search needle text) nil
                    "line %s explanation lacks %S:\n%s" line needle text))))
   (princ "pytest checker: ok\n"))
+
+(let ((fixture (expand-file-name "spin.py" (make-temp-file "pytest-checker" t)))
+      (asg/pytest-timeout 2))
+  (with-temp-file fixture
+    ;; test_ok runs first, so pytest's progress dot precedes the timeout.
+    (insert "def spin():\n"
+            "    while True:\n"
+            "        pass\n\n\n"
+            "def test_ok():\n"
+            "    pass\n\n\n"
+            "def test_spin():\n"
+            "    spin()\n"))
+  (find-file fixture)
+  (python-mode)
+  (setq-local flycheck-checker 'pytest)
+  (flycheck-mode 1)
+  (flycheck-buffer)
+  (pytest-checker-test-wait)
+  (let ((seen (mapcar (lambda (err)
+                        (list (flycheck-error-line err) (flycheck-error-message err)))
+                      flycheck-current-errors)))
+    (cl-assert (and (= (length seen) 1)
+                    (memq (caar seen) '(2 3))
+                    (string-search "timed out after 2s" (cadar seen)))
+               nil "errors: %S" seen))
+  (princ "pytest checker timeout: ok\n"))
 
 ;;; pytest-checker-test.el ends here

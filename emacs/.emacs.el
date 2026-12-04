@@ -676,10 +676,46 @@ projectile associates with it."
                                          (python-pytest--project-root)))))
           (and guess (file-exists-p guess) (not (equal guess file)) guess))))))
 
+(defvar asg/pytest-timeout 20
+  "Seconds a pytest run from the flycheck checker may take.")
+
+;; flycheck has no timeout and ignores saves while a check runs, so one
+;; hung test would leave the buffer unchecked for good, and a hang in the
+;; synchronous explainer freezes Emacs. pytest runs under this wrapper,
+;; which on timeout reports the deepest line of the target that was
+;; executing, then exits. It writes to a copy of stdout, since pytest
+;; captures fds 1 and 2 while a test runs, and starts a new line, since
+;; pytest's progress dots have none. Arguments: the limit, then
+;; pytest's arguments with the target last. The Python sits at column 0
+;; only after tangling, so load .emacs.el rather than C-c C-c this block.
+;; ponytail: the timer thread needs the GIL, so C code that holds it past
+;; the limit is not stopped. faulthandler.dump_traceback_later with
+;; exit=True would catch that too, with output the checker cannot parse.
+(defconst asg/pytest-with-timeout "\
+import os, sys, threading, pytest
+limit, args = float(sys.argv[1]), sys.argv[2:]
+target = args[-1].split('::')[0]
+out = os.dup(1)
+def expire():
+    frame, line = sys._current_frames()[threading.main_thread().ident], 1
+    while frame:
+        if os.path.realpath(frame.f_code.co_filename) == os.path.realpath(target):
+            line = frame.f_lineno
+            break
+        frame = frame.f_back
+    os.write(out, f'\\n{target}:{line}: pytest timed out after {limit:g}s\\n'.encode())
+    os._exit(1)
+timer = threading.Timer(limit, expire)
+timer.daemon = True
+timer.start()
+sys.exit(pytest.main(args))")
+
 (with-eval-after-load 'flycheck
   (flycheck-define-checker pytest
     "Run the tests covering the current file with pytest."
-    :command ("pytest" "--tb=line" "-q" "--no-header" "-p" "no:cacheprovider"
+    :command ("python" "-c" (eval asg/pytest-with-timeout)
+              (eval (number-to-string asg/pytest-timeout))
+              "--tb=line" "-q" "--no-header" "-p" "no:cacheprovider"
               (eval (asg/pytest-target)))
     :error-patterns
     ((error line-start (file-name) ":" line ": " (message) line-end)
@@ -733,8 +769,9 @@ projectile associates with it."
       (when-let* ((id (flycheck-error-id err)))
         (with-output-to-string
           (call-process (flycheck-checker-executable 'pytest) nil
-                        standard-output nil "--tb=long" "-q" "--no-header"
-                        "-p" "no:cacheprovider"
+                        standard-output nil "-c" asg/pytest-with-timeout
+                        (number-to-string asg/pytest-timeout)
+                        "--tb=long" "-q" "--no-header" "-p" "no:cacheprovider"
                         (concat (asg/pytest-target) "::" id)))))
     ;; Only on a saved buffer: pytest reads the file from disk. Requiring a
     ;; target also keeps pytest from exiting 5 on a file with no tests, which
